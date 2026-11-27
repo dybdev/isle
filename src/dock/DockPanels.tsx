@@ -15,14 +15,15 @@ interface PopoverProps {
 }
 
 /** Dark panel that opens above the dock, anchored to a status button. */
-export const DockPopover = forwardRef<HTMLDivElement, PopoverProps>(function DockPopover({ x, bottom, width = 300, children }, ref) {
+export const DockPopover = forwardRef<HTMLDivElement, PopoverProps>(function DockPopover({ x, bottom, width: preferredWidth = 300, children }, ref) {
+  const width = Math.min(preferredWidth, window.innerWidth - 16);
   const left = Math.max(8, Math.min(window.innerWidth - width - 8, x - width / 2));
   return (
     <motion.div
       ref={ref}
       role="dialog"
-      className="pointer-events-auto fixed z-20 rounded-2xl border border-white/12 bg-[rgba(24,24,28,0.96)] p-3.5 text-white shadow-[0_16px_44px_rgba(0,0,0,0.5)]"
-      style={{ left, bottom, width }}
+      className="pointer-events-auto fixed z-20 overflow-y-auto overscroll-contain rounded-2xl border border-white/12 bg-[rgba(24,24,28,0.96)] p-3.5 text-white shadow-[0_16px_44px_rgba(0,0,0,0.5)] [scrollbar-color:#62626b_transparent] [scrollbar-width:thin]"
+      style={{ left, bottom, width, maxHeight: `calc(100vh - ${bottom + 8}px)` }}
       initial={{ opacity: 0, y: 8, scale: 0.97 }}
       animate={{ opacity: 1, y: 0, scale: 1 }}
       exit={{ opacity: 0, y: 6, scale: 0.98, transition: { duration: 0.1 } }}
@@ -34,7 +35,7 @@ export const DockPopover = forwardRef<HTMLDivElement, PopoverProps>(function Doc
   );
 });
 
-export function PanelContent({ kind, status, now }: { kind: PanelKind; status: SystemStatus | null; now: Date }) {
+export function PanelContent({ kind, status, now }: { kind: Exclude<PanelKind, 'tray'>; status: SystemStatus | null; now: Date }) {
   switch (kind) {
     case 'volume':
       return <VolumePanel status={status} />;

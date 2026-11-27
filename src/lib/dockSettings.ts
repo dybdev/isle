@@ -20,7 +20,7 @@ export interface DockSettings {
   pins: DockPin[] | null;
 }
 
-const DEFAULTS: DockSettings = { autoHide: true, magnify: true, replaceTaskbar: true, trayOpen: true, surface: 'glass', pins: null };
+const DEFAULTS: DockSettings = { autoHide: false, magnify: true, replaceTaskbar: false, trayOpen: true, surface: 'dark', pins: null };
 
 const store = createStore<DockSettings>('isle.dock.v1', (raw) => {
   const s = (raw && typeof raw === 'object' ? raw : {}) as Record<string, unknown>;
@@ -29,7 +29,7 @@ const store = createStore<DockSettings>('isle.dock.v1', (raw) => {
     magnify: pick(s.magnify, isBool, DEFAULTS.magnify),
     replaceTaskbar: pick(s.replaceTaskbar, isBool, DEFAULTS.replaceTaskbar),
     trayOpen: pick(s.trayOpen, isBool, DEFAULTS.trayOpen),
-    surface: s.surface === 'dark' ? 'dark' : 'glass',
+    surface: s.surface === 'glass' ? 'glass' : 'dark',
     pins: Array.isArray(s.pins) ? (s.pins as DockPin[]) : null,
   };
 });

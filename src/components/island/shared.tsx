@@ -19,6 +19,12 @@ export const NOTCH: Record<IslandMode, { radius: number; flare: number }> = {
   expanded: { radius: 42, flare: 18 },
 };
 
+/** Three-dot tab that stays at the edge after the island auto-hides. */
+export const HIDDEN_ISLAND = {
+  island: { width: 64, height: 16, radius: 8, flare: 0, top: 4 },
+  notch: { width: 64, height: 16, radius: 8, flare: 6, top: 0 },
+} as const;
+
 /**
  * Exact notch outline as an SVG path: full-width top edge, concave shoulders of radius `f`
  * curving down into the body, straight sides, and round bottom corners of radius `r`.

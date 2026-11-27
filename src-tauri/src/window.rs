@@ -22,8 +22,8 @@ use tauri::{Emitter, PhysicalPosition, PhysicalSize, State, WebviewWindow, Windo
 /// cursor doesn't flicker in and out on the anti-aliased edge.
 const HIT_SLOP: f64 = 4.0;
 
-/// How close (physical px) to the monitor edge the cursor must be to count as "at the edge".
-const EDGE_DEPTH: f64 = 2.0;
+/// Depth of the reveal strip in logical pixels. Entering it never intercepts a click.
+const EDGE_DEPTH: f64 = 8.0;
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum Anchor {
@@ -43,8 +43,8 @@ pub struct Spec {
     pub edge_half_width: f64,
 }
 
-pub const ISLAND: Spec = Spec { width: Some(780.0), height: 340.0, anchor: Anchor::Top, edge_half_width: 150.0 };
-pub const DOCK: Spec = Spec { width: None, height: 620.0, anchor: Anchor::Bottom, edge_half_width: 320.0 };
+pub const ISLAND: Spec = Spec { width: Some(780.0), height: 340.0, anchor: Anchor::Top, edge_half_width: 190.0 };
+pub const DOCK: Spec = Spec { width: None, height: 620.0, anchor: Anchor::Bottom, edge_half_width: 400.0 };
 
 /// Interactive rect in CSS pixels, relative to the webview viewport.
 #[derive(Debug, Clone, Copy, Deserialize)]
@@ -62,7 +62,6 @@ struct Geometry {
     height_px: f64,
     width_px: f64,
     scale: f64,
-    monitor_top: f64,
     monitor_bottom: f64,
 }
 
@@ -102,9 +101,9 @@ impl HitTest {
         let (Ok(pos), Ok(size), Ok(scale)) = (win.outer_position(), win.outer_size(), win.scale_factor()) else {
             return;
         };
-        let (monitor_top, monitor_bottom) = match win.primary_monitor() {
-            Ok(Some(m)) => (m.position().y as f64, (m.position().y + m.size().height as i32) as f64),
-            _ => (pos.y as f64, (pos.y + size.height as i32) as f64),
+        let monitor_bottom = match win.primary_monitor() {
+            Ok(Some(m)) => f64::from(m.position().y) + f64::from(m.size().height),
+            _ => f64::from(pos.y) + f64::from(size.height),
         };
         self.inner.lock().unwrap().geometry = Some(Geometry {
             origin_x: pos.x as f64,
@@ -112,7 +111,6 @@ impl HitTest {
             width_px: size.width as f64,
             height_px: size.height as f64,
             scale,
-            monitor_top,
             monitor_bottom,
         });
     }
@@ -127,11 +125,18 @@ impl HitTest {
         }
 
         let center_x = g.origin_x + g.width_px / 2.0;
-        let near_center = (cx - center_x).abs() <= self.spec.edge_half_width * g.scale;
+        let near_center = cx >= g.origin_x
+            && cx < g.origin_x + g.width_px
+            && (cx - center_x).abs() <= self.spec.edge_half_width * g.scale;
+        let depth = 0.0..EDGE_DEPTH * g.scale;
         let edge = near_center
             && match self.spec.anchor {
-                Anchor::Top => cy - g.monitor_top <= EDGE_DEPTH,
-                Anchor::Bottom => g.monitor_bottom - 1.0 - cy <= EDGE_DEPTH,
+                Anchor::Top => depth.contains(&(cy - g.origin_y)),
+                Anchor::Bottom => {
+                    let work_bottom = g.origin_y + g.height_px;
+                    depth.contains(&(work_bottom - 1.0 - cy))
+                        || depth.contains(&(g.monitor_bottom - 1.0 - cy))
+                }
             };
 
         let Some(r) = inner.rect.filter(|r| r.width > 0.0 && r.height > 0.0) else {
@@ -155,6 +160,47 @@ impl HitTest {
             capture: in_x && cy >= cap_top && cy <= cap_bottom,
             edge,
         }
+    }
+}
+
+#[cfg(test)]
+mod edge_tests {
+    use super::{Geometry, HitTest, DOCK, ISLAND};
+
+    #[test]
+    fn island_reveal_is_click_through_and_bounded_by_its_display() {
+        let hit = HitTest::new(ISLAND);
+        hit.inner.lock().unwrap().geometry = Some(Geometry {
+            origin_x: 570.0,
+            origin_y: 0.0,
+            width_px: 780.0,
+            height_px: 340.0,
+            scale: 1.0,
+            monitor_bottom: 1080.0,
+        });
+
+        let edge = hit.sample(960.0, 7.0);
+        assert!(edge.edge);
+        assert!(!edge.capture);
+        assert!(!hit.sample(960.0, -1.0).edge);
+        assert!(!hit.sample(750.0, 0.0).edge);
+    }
+
+    #[test]
+    fn dock_reveal_includes_the_edge_above_a_visible_taskbar() {
+        let hit = HitTest::new(DOCK);
+        hit.inner.lock().unwrap().geometry = Some(Geometry {
+            origin_x: 0.0,
+            origin_y: 412.0,
+            width_px: 1920.0,
+            height_px: 620.0,
+            scale: 1.0,
+            monitor_bottom: 1080.0,
+        });
+
+        assert!(hit.sample(960.0, 1030.0).edge);
+        assert!(hit.sample(960.0, 1079.0).edge);
+        assert!(!hit.sample(960.0, 1080.0).edge);
     }
 }
 
@@ -290,7 +336,10 @@ fn place(win: &WebviewWindow, spec: Spec) -> tauri::Result<()> {
     let scale = monitor.scale_factor();
     let mpos = monitor.position();
     let msize = monitor.size();
-    let width = spec.width.map(|w| (w * scale).round() as u32).unwrap_or(msize.width);
+    let width = spec
+        .width
+        .map(|w| ((w * scale).round() as u32).min(msize.width))
+        .unwrap_or(msize.width);
     let height = (spec.height * scale).round() as u32;
     let x = mpos.x + (msize.width as i32 - width as i32) / 2;
     let y = match spec.anchor {
@@ -368,12 +417,16 @@ fn cursor_position() -> Option<(f64, f64)> {
 }
 
 #[cfg(windows)]
-fn reassert_topmost(win: &WebviewWindow) {
+fn reassert_topmost(win: &WebviewWindow, show: bool) {
     use windows::Win32::Foundation::HWND;
     use windows::Win32::UI::WindowsAndMessaging::{
-        SetWindowPos, HWND_TOPMOST, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE,
+        SetWindowPos, HWND_TOPMOST, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_SHOWWINDOW,
     };
     if let Ok(raw) = win.hwnd() {
+        let mut flags = SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE;
+        if show {
+            flags |= SWP_SHOWWINDOW;
+        }
         unsafe {
             let _ = SetWindowPos(
                 HWND(raw.0 as _),
@@ -382,14 +435,32 @@ fn reassert_topmost(win: &WebviewWindow) {
                 0,
                 0,
                 0,
-                SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE,
+                flags,
             );
         }
     }
 }
 
 #[cfg(not(windows))]
-fn reassert_topmost(_win: &WebviewWindow) {}
+fn reassert_topmost(_win: &WebviewWindow, _show: bool) {}
+
+/// Shows an explicitly requested overlay without moving keyboard focus from the current app.
+pub fn reveal(win: &WebviewWindow) {
+    #[cfg(windows)]
+    {
+        use windows::Win32::Foundation::HWND;
+        use windows::Win32::UI::WindowsAndMessaging::{ShowWindow, SW_SHOWNOACTIVATE};
+
+        if let Ok(raw) = win.hwnd() {
+            unsafe {
+                let _ = ShowWindow(HWND(raw.0 as _), SW_SHOWNOACTIVATE);
+            }
+        }
+        reassert_topmost(win, true);
+    }
+    #[cfg(not(windows))]
+    let _ = win.show();
+}
 
 /// ~60 Hz cursor check. Toggles click-through and tells the frontend when hover or the edge
 /// reveal strip changes. Bottom overlays also follow the work area (taskbar shown/hidden).
@@ -428,7 +499,7 @@ fn spawn_hit_test(win: WebviewWindow, hit: HitTest) {
 
                 // Windows can drop topmost windows behind the Start menu or taskbar; re-assert ~every 2 s.
                 if tick % 120 == 0 && !now.capture {
-                    reassert_topmost(&win);
+                    reassert_topmost(&win, false);
                 }
             }
         })

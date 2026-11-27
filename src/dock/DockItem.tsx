@@ -49,7 +49,8 @@ export function DockItem({ mouseX, magnify, label, iconSource, art, running, act
       ref={ref}
       type="button"
       aria-label={label}
-      className="relative shrink-0 outline-none"
+      aria-current={active || undefined}
+      className="relative shrink-0 rounded-[24%] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-sky-200"
       style={{ width: size, height: size }}
       onClick={onClick}
       onContextMenu={contextMenu}
@@ -65,10 +66,11 @@ export function DockItem({ mouseX, magnify, label, iconSource, art, running, act
         {art ?? (icon ? <img src={icon} alt="" draggable={false} className="size-full object-contain drop-shadow-[0_3px_6px_rgba(0,0,0,0.35)]" /> : <Placeholder label={label} />)}
       </motion.div>
 
-      {/* Running indicator: a dot, brighter for the app in front. */}
+      {/* A wider marker distinguishes the foreground app even without color. */}
       <span
-        className={`absolute -bottom-[7px] left-1/2 size-1 -translate-x-1/2 rounded-full transition-opacity duration-300 ${
-          active ? 'bg-white' : 'bg-white/60'
+        aria-hidden
+        className={`absolute -bottom-[6px] left-1/2 h-1 -translate-x-1/2 rounded-full ${
+          active ? 'w-4 bg-sky-200' : 'w-1 bg-white/65'
         } ${running ? 'opacity-100' : 'opacity-0'}`}
       />
 

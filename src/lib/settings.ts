@@ -40,11 +40,10 @@ export interface Settings {
   agents: Agent[];
   /** Keep the island and dock hidden while a game is in front, plus extra apps by exe name. */
   gaming: { hide: boolean; apps: string[] };
-  /** Set once liquid glass has been switched on by default (so a later choice sticks). */
-  glassIntro: boolean;
 }
 
 export const HIDE_OPTIONS: Settings['hideAfterMs'][] = [0, 3000, 4000, 5000];
+export const DEFAULT_HIDE_DELAY = 4000;
 export const ALL_PANELS: PanelId[] = ['music', 'widgets', 'launcher', 'notifications', 'controls', 'agents', 'reminders'];
 export const ACCENTS = ['auto', '#7dd3fc', '#a78bfa', '#f472b6', '#fb923c', '#facc15', '#4ade80'];
 
@@ -56,8 +55,8 @@ const DEFAULT_AGENTS: Agent[] = [
 
 const DEFAULTS: Settings = {
   style: 'island',
-  hideAfterMs: 4000,
-  surface: 'glass',
+  hideAfterMs: 0,
+  surface: 'graphite',
   accent: 'auto',
   progress: 'wave',
   roundness: 1,
@@ -69,7 +68,6 @@ const DEFAULTS: Settings = {
   agentBudget: { block: 0, week: 0 },
   gaming: { hide: true, apps: [] },
   agents: DEFAULT_AGENTS,
-  glassIntro: true,
 };
 
 function oneOf<T extends string | number>(list: readonly T[]) {
@@ -114,10 +112,7 @@ function parse(raw: unknown): Settings {
       week: Math.max(0, pick(((s.agentBudget ?? {}) as Record<string, unknown>).week, isNum, 0)),
     },
     agents: Array.isArray(s.agents) ? (s.agents as Agent[]).filter((a) => a && isStr(a.name) && isStr(a.match)) : DEFAULTS.agents,
-    glassIntro: true,
   };
-  // Liquid glass arrived after these settings were saved: switch it on once.
-  if (s.glassIntro !== true) next.surface = 'glass';
   // Browser preview only: `?style=notch`, `?hide=0`, `?surface=…`, `?progress=line`.
   if (!isTauri) {
     const q = new URLSearchParams(window.location.search);

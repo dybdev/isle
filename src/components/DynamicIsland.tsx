@@ -11,7 +11,7 @@ import {
   useAutoHide, useClock, useEdgeReveal, useFullscreen, useGrabbing, useIslandHover, useReportBounds, useTyping,
 } from '../hooks/useIsland';
 import { useAccent } from '../hooks/useAccent';
-import { ISLAND_SPRING, NOTCH, SIZES, notchPath, type IslandMode } from './island/shared';
+import { HIDDEN_ISLAND, ISLAND_SPRING, NOTCH, SIZES, notchPath, type IslandMode } from './island/shared';
 import { IdleView } from './island/IdleView';
 import { AgentCompactView, BannerView, CompactView, ToastView } from './island/CompactView';
 import { ExpandedView } from './island/ExpandedView';
@@ -28,15 +28,6 @@ const ISLAND_TOP = 8;
 const BANNER_MS = 4500;
 
 const HIDE_SPRING: Transition = { type: 'spring', stiffness: 320, damping: 34, mass: 0.9 };
-
-/**
- * What's left on screen while hidden: a thin tab with three dots, so you can see the island is
- * still running. It stays click-through; touching the top edge above it brings the island back.
- */
-const INDICATOR = {
-  island: { width: 60, height: 14, radius: 7, flare: 0, top: 4 },
-  notch: { width: 64, height: 13, radius: 7, flare: 6, top: 0 },
-} as const;
 
 const SURFACE: Record<Surface, string> = {
   black: '#000',
@@ -91,6 +82,9 @@ export function DynamicIsland() {
   // Auto-hide: stays while open; otherwise slides away after the configured delay.
   const { visible, poke } = useAutoHide(settings.hideAfterMs, open || isForced || !!preview.get('toast') || !!banner);
   useEdgeReveal(poke);
+  useEffect(() => native.onReveal((target) => {
+    if (target === 'island' || target === 'all') poke();
+  }), [poke]);
 
   // New activity brings it back for one more countdown.
   const trackKey = media ? `${media.sourceApp}|${media.title}|${media.artist}` : '';
@@ -115,11 +109,11 @@ export function DynamicIsland() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [settings.gaming.hide, gameApps]);
 
-  // Hidden or fullscreen: report an empty rect so the whole window is click-through.
-  useReportBounds(pillRef, visible && !fullscreen);
+  // Both the island and the small reveal tab accept clicks. In fullscreen, pass all clicks through.
+  useReportBounds(pillRef, !fullscreen);
 
   /* ---------- Geometry: springs drive width, height, corners and the notch outline ---------- */
-  const indicator = INDICATOR[settings.style];
+  const indicator = HIDDEN_ISLAND[settings.style];
   const size = SIZES[mode];
   const round = settings.roundness;
   const target = visible
@@ -154,7 +148,7 @@ export function DynamicIsland() {
 
   const glass = settings.surface === 'glass';
   const glow = visible && mode === 'expanded' && artUrl && media ? (tab === 'music' ? (glass ? 0.4 : 0.62) : settings.surface === 'tinted' ? 0.25 : 0) : 0;
-  const bordered = !notch && !glass && (settings.surface !== 'black' || !visible);
+  const bordered = !notch && (!visible || (!glass && settings.surface !== 'black'));
 
   return (
     <div className="pointer-events-none fixed inset-x-0 top-0 flex justify-center">
@@ -174,7 +168,8 @@ export function DynamicIsland() {
           ref={pillRef}
           role="region"
           aria-label="Dynamic Island"
-          className={`relative overflow-hidden ${visible ? 'pointer-events-auto' : ''} ${
+          inert={fullscreen}
+          className={`relative overflow-hidden ${fullscreen ? '' : 'pointer-events-auto'} ${
             bordered ? `border ${visible ? 'border-white/12' : 'border-white/25'}` : ''
           }`}
           style={
@@ -184,7 +179,7 @@ export function DynamicIsland() {
               height: wholeH,
               borderRadius: notch ? 0 : r,
               clipPath: clip,
-              background: SURFACE[settings.surface],
+              background: visible ? SURFACE[settings.surface] : '#17171b',
             } as unknown as CSSProperties
           }
           onClick={() => mode !== 'expanded' && setPinned(true)}
@@ -212,7 +207,7 @@ export function DynamicIsland() {
           {/* Content area excludes the notch shoulders. */}
           <motion.div className="absolute inset-y-0" style={{ left: inset, right: inset }}>
             <AnimatePresence initial={false}>
-              {!visible && <IndicatorDots key="dots" live={!!media?.isPlaying} />}
+              {!visible && <IndicatorDots key="dots" live={!!media?.isPlaying} onReveal={() => { poke(); setPinned(true); }} />}
               {visible && mode === 'idle' && <IdleView key="idle" now={now} media={media} artUrl={artUrl} status={status} />}
               {visible && mode === 'banner' && banner && <BannerView key={`banner-${banner.notice.id}`} notice={banner.notice} more={banner.more} />}
               {visible && mode === 'compact' &&
@@ -330,11 +325,14 @@ function useNoticeSources(trackKey: string, title: string | undefined, artist: s
 }
 
 /** Three dots centred in the hidden indicator; tinted with the artwork colour while music plays. */
-function IndicatorDots({ live }: { live: boolean }) {
+function IndicatorDots({ live, onReveal }: { live: boolean; onReveal: () => void }) {
   return (
-    <motion.div
-      aria-hidden
-      className="absolute inset-0 flex items-center justify-center gap-[4px]"
+    <motion.button
+      type="button"
+      aria-label="Reveal island"
+      title="Reveal island"
+      className="absolute inset-0 flex cursor-pointer items-center justify-center gap-1 bg-[#17171b] focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-sky-300"
+      onClick={onReveal}
       initial={{ opacity: 0 }}
       animate={{ opacity: 1, transition: { delay: 0.15, duration: 0.2 } }}
       exit={{ opacity: 0, transition: { duration: 0.08 } }}
@@ -342,7 +340,7 @@ function IndicatorDots({ live }: { live: boolean }) {
       {[0, 1, 2].map((i) => (
         <span key={i} className={`size-1 rounded-full ${live ? 'bg-(--accent) shadow-[0_0_6px_var(--accent)]' : 'bg-white/85'}`} />
       ))}
-    </motion.div>
+    </motion.button>
   );
 }
 
