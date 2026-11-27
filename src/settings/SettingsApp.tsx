@@ -246,6 +246,17 @@ function General() {
           />
         </Row>
       </Group>
+      <Group title="Games">
+        <Row
+          title="Hide while gaming"
+          hint="Keeps the island and dock out of the way, edges included, while a game is in front, even in windowed or borderless mode. Games from Steam, Epic, Riot, Xbox, GOG, Ubisoft and EA are recognised automatically."
+        >
+          <Toggle checked={s.gaming.hide} onChange={(hide) => updateSettings({ gaming: { ...s.gaming, hide } })} />
+        </Row>
+        <Row title="Also hide for" hint="Other games or apps, by program name, separated by commas (e.g. osu!.exe, minecraft).">
+          <GameApps value={s.gaming.apps} onChange={(apps) => updateSettings({ gaming: { ...s.gaming, apps } })} />
+        </Row>
+      </Group>
       <Group>
         <Row title="Quit Isle" hint="Closes the island and dock. The Windows taskbar comes back.">
           <Button danger onClick={() => void native.quit()}>
@@ -254,6 +265,20 @@ function General() {
         </Row>
       </Group>
     </>
+  );
+}
+
+function GameApps({ value, onChange }: { value: string[]; onChange: (v: string[]) => void }) {
+  const [text, setText] = useState(value.join(', '));
+  return (
+    <input
+      value={text}
+      onChange={(e) => setText(e.target.value)}
+      onBlur={() => onChange(text.split(',').map((t) => t.trim()).filter(Boolean))}
+      placeholder="game.exe, other.exe"
+      spellCheck={false}
+      className="h-9 w-[240px] rounded-[10px] border border-white/[0.08] bg-black/30 px-3 text-[13px] text-white outline-none placeholder:text-white/35 focus:border-sky-300/50"
+    />
   );
 }
 
@@ -604,7 +629,7 @@ function Widgets() {
 function About() {
   return (
     <Group>
-      <Row title="Isle" hint="A Dynamic Island, dock and taskbar for Windows. Version 0.1.0." />
+      <Row title="Isle" hint="A Dynamic Island, dock and taskbar for Windows. Version 0.1.2." />
       <Row title="Made with" hint="Tauri, Rust, React, Motion, Tailwind, Solar icons and Plus Jakarta Sans." />
     </Group>
   );

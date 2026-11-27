@@ -38,6 +38,8 @@ export interface Settings {
   /** Optional token budgets for the agent usage bars (0 = none). */
   agentBudget: { block: number; week: number };
   agents: Agent[];
+  /** Keep the island and dock hidden while a game is in front, plus extra apps by exe name. */
+  gaming: { hide: boolean; apps: string[] };
   /** Set once liquid glass has been switched on by default (so a later choice sticks). */
   glassIntro: boolean;
 }
@@ -65,6 +67,7 @@ const DEFAULTS: Settings = {
   worldClock: { label: 'Tokyo', timeZone: 'Asia/Tokyo' },
   notify: { reminders: true, power: true, media: false, windows: true, agentDone: true, agentInput: true },
   agentBudget: { block: 0, week: 0 },
+  gaming: { hide: true, apps: [] },
   agents: DEFAULT_AGENTS,
   glassIntro: true,
 };
@@ -99,6 +102,12 @@ function parse(raw: unknown): Settings {
       windows: pick(nt.windows, isBool, DEFAULTS.notify.windows),
       agentDone: pick(nt.agentDone, isBool, DEFAULTS.notify.agentDone),
       agentInput: pick(nt.agentInput, isBool, DEFAULTS.notify.agentInput),
+    },
+    gaming: {
+      hide: pick(((s.gaming ?? {}) as Record<string, unknown>).hide, isBool, true),
+      apps: Array.isArray(((s.gaming ?? {}) as Record<string, unknown>).apps)
+        ? (((s.gaming as Record<string, unknown>).apps as unknown[]).filter(isStr) as string[])
+        : [],
     },
     agentBudget: {
       block: Math.max(0, pick(((s.agentBudget ?? {}) as Record<string, unknown>).block, isNum, 0)),

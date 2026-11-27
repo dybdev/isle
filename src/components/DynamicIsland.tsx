@@ -108,6 +108,13 @@ export function DynamicIsland() {
 
   useNoticeSources(trackKey, media?.title, media?.artist, liveToast);
 
+  // "Hide while gaming" lives in the backend's fullscreen check (it covers the dock too).
+  const gameApps = settings.gaming.apps.join('|');
+  useEffect(() => {
+    void native.setGameRules(settings.gaming.hide, settings.gaming.apps);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [settings.gaming.hide, gameApps]);
+
   // Hidden or fullscreen: report an empty rect so the whole window is click-through.
   useReportBounds(pillRef, visible && !fullscreen);
 

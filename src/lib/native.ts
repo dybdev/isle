@@ -324,6 +324,8 @@ export const native = {
   dockClose: (hwnds: number[]) => call('dock_close', { hwnds }),
   dockStartMenu: () => call('dock_start_menu'),
   setTaskbarHidden: (hidden: boolean) => call('set_taskbar_hidden', { hidden }),
+  /** Hide the island and dock while a game is in front (plus these extra exe names). */
+  setGameRules: (enabled: boolean, apps: string[]) => call('set_game_rules', { enabled, apps }),
   /** Reserve a strip (logical px) at the bottom of the screen for the dock; 0 releases it. */
   setDockReserve: (height: number) => call('set_dock_reserve', { height }),
   /** Windows Quick Settings (Win+A). */
