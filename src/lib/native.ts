@@ -175,6 +175,8 @@ export interface HookStatus {
   settingsPath: string;
 }
 
+export type OverlayTarget = 'island' | 'dock' | 'all';
+
 /** Event names. Hover and edge are per overlay window, the rest are app-wide. */
 export const EVENTS = {
   hover: `${windowLabel}://hover`,
@@ -184,7 +186,9 @@ export const EVENTS = {
   art: 'media://art',
   system: 'system://status',
   dockApps: 'dock://apps',
+  restoreTaskbar: 'dock://restore-taskbar',
   fullscreen: 'overlay://fullscreen',
+  reveal: 'overlay://reveal',
   tray: 'tray://icons',
   settingsSection: 'settings://section',
   backdrop: `${windowLabel}://backdrop`,
@@ -201,7 +205,9 @@ export interface EventMap {
   art: ArtPayload;
   system: SystemStatus;
   dockApps: DockApp[];
+  restoreTaskbar: null;
   fullscreen: boolean;
+  reveal: OverlayTarget;
   tray: TrayItem[];
   settingsSection: string;
   backdrop: Backdrop;
@@ -256,6 +262,14 @@ export const native = {
   onDockApps: (h: (apps: DockApp[]) => void) => on('dockApps', h),
   /** A fullscreen game, video or presentation is in front. */
   onFullscreen: (h: (fullscreen: boolean) => void) => on('fullscreen', h),
+  fullscreenSnapshot: (): Promise<boolean> =>
+    isTauri ? invoke<boolean>('fullscreen_active').catch(() => false) : Promise.resolve(false),
+  onReveal: (h: (target: OverlayTarget) => void) => on('reveal', h),
+  showOverlays: (target: OverlayTarget) => call('show_overlays', { target }),
+  revealShortcut: (): Promise<string | null> =>
+    isTauri ? invoke<string | null>('show_shortcut').catch(() => null) : Promise.resolve('Ctrl+Alt+I'),
+  onRestoreTaskbar: (h: () => void) => on('restoreTaskbar', h),
+  restoreWindowsTaskbar: () => call('restore_windows_taskbar'),
   onTray: (h: (items: TrayItem[]) => void) => on('tray', h),
   onSettingsSection: (h: (section: string) => void) => on('settingsSection', h),
   onBackdrop: (h: (b: Backdrop) => void) => on('backdrop', h),

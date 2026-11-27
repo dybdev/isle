@@ -21,7 +21,17 @@ mod window;
 
 use tauri::menu::{Menu, MenuItem, PredefinedMenuItem};
 use tauri::tray::TrayIconBuilder;
-use tauri::{AppHandle, Emitter, Manager, RunEvent};
+use tauri::{AppHandle, Emitter, Manager, RunEvent, State};
+
+#[cfg(windows)]
+const SHOW_SHORTCUT: &str = "Ctrl+Alt+I";
+
+struct ShowShortcut(Option<&'static str>);
+
+#[tauri::command]
+fn show_shortcut(shortcut: State<'_, ShowShortcut>) -> Option<&'static str> {
+    shortcut.inner().0
+}
 
 /// Shows the settings window, optionally on a section ("appearance", "taskbar", …).
 #[tauri::command]
@@ -51,22 +61,73 @@ fn show_settings(app: &AppHandle, section: Option<String>) {
 /// Closes the app (from the island's settings card).
 #[tauri::command]
 fn quit_app(app: AppHandle) {
+    tray::shutdown();
+    apps::restore_taskbar();
     app.exit(0);
 }
 
-/// Tray icon: the way back to settings, and to quit, while the island is hidden.
-fn build_tray(app: &AppHandle) -> tauri::Result<()> {
+#[tauri::command]
+fn show_overlays(app: AppHandle, target: String) {
+    reveal_overlays(&app, &target);
+}
+
+fn reveal_overlays(app: &AppHandle, target: &str) {
+    let labels: &[&str] = match target {
+        "island" => &["island"],
+        "dock" => &["dock"],
+        "all" => &["island", "dock"],
+        _ => return,
+    };
+    for label in labels {
+        if let Some(overlay) = app.get_webview_window(label) {
+            window::reveal(&overlay);
+        }
+    }
+    let _ = app.emit(events::REVEAL, target);
+}
+
+#[tauri::command]
+fn restore_windows_taskbar(app: AppHandle) {
+    tray::shutdown();
+    apps::restore_taskbar();
+    let _ = app.emit(events::RESTORE_TASKBAR, ());
+}
+
+#[cfg(windows)]
+fn register_show_shortcut(app: &AppHandle) -> bool {
+    use tauri_plugin_global_shortcut::{GlobalShortcutExt, ShortcutState};
+
+    let plugin = tauri_plugin_global_shortcut::Builder::new()
+        .with_handler(|app, _, event| {
+            if event.state() == ShortcutState::Pressed {
+                reveal_overlays(app, "all");
+            }
+        })
+        .build();
+
+    app.plugin(plugin).is_ok() && app.global_shortcut().register(SHOW_SHORTCUT).is_ok()
+}
+
+/// Recovery actions stay available even when the overlays are hidden.
+fn build_tray(app: &AppHandle, show_label: &str) -> tauri::Result<()> {
+    let show = MenuItem::with_id(app, "show", show_label, true, None::<&str>)?;
     let settings = MenuItem::with_id(app, "settings", "Isle settings", true, None::<&str>)?;
+    let restore = MenuItem::with_id(app, "restore", "Restore Windows taskbar", true, None::<&str>)?;
     let quit = MenuItem::with_id(app, "quit", "Quit Isle", true, None::<&str>)?;
-    let menu = Menu::with_items(app, &[&settings, &PredefinedMenuItem::separator(app)?, &quit])?;
+    let menu = Menu::with_items(
+        app,
+        &[&show, &settings, &restore, &PredefinedMenuItem::separator(app)?, &quit],
+    )?;
 
     let mut tray = TrayIconBuilder::with_id("isle")
         .tooltip("Isle")
         .menu(&menu)
         .show_menu_on_left_click(true)
         .on_menu_event(|app, event| match event.id.as_ref() {
+            "show" => reveal_overlays(app, "all"),
             "settings" => show_settings(app, None),
-            "quit" => app.exit(0),
+            "restore" => restore_windows_taskbar(app.clone()),
+            "quit" => quit_app(app.clone()),
             _ => {}
         });
     if let Some(icon) = app.default_window_icon() {
@@ -94,10 +155,20 @@ pub mod events {
     pub const TRAY: &str = "tray://icons";
     /// A fullscreen game, video or presentation started (true) or ended (false).
     pub const FULLSCREEN: &str = "overlay://fullscreen";
+    /// Reveal the island, the dock, or both ("all").
+    pub const REVEAL: &str = "overlay://reveal";
+    /// Persist the native recovery action in the dock's settings.
+    pub const RESTORE_TASKBAR: &str = "dock://restore-taskbar";
 }
 
 pub fn run() {
-    tauri::Builder::default()
+    let builder = tauri::Builder::default();
+    #[cfg(windows)]
+    let builder = builder.plugin(tauri_plugin_single_instance::init(|app, _, _| {
+        show_settings(app, None);
+    }));
+
+    builder
         .manage(window::Overlays::default())
         .invoke_handler(tauri::generate_handler![
             window::report_bounds,
@@ -112,6 +183,7 @@ pub fn run() {
             apps::dock_start_menu,
             apps::set_taskbar_hidden,
             apps::set_dock_reserve,
+            apps::fullscreen_active,
             tray::tray_items,
             tray::tray_click,
             tray::set_tray_host,
@@ -120,6 +192,9 @@ pub fn run() {
             quit_app,
             open_settings,
             hide_settings,
+            show_overlays,
+            show_shortcut,
+            restore_windows_taskbar,
             window::set_keyboard_focus,
             glass::set_glass,
             notifications::windows_notifications,
@@ -158,7 +233,15 @@ pub fn run() {
             window::install(island, window::ISLAND, &overlays)?;
             window::install(dock, window::DOCK, &overlays)?;
 
-            build_tray(app.handle())?;
+            #[cfg(windows)]
+            let shortcut = register_show_shortcut(app.handle()).then_some(SHOW_SHORTCUT);
+            #[cfg(not(windows))]
+            let shortcut: Option<&'static str> = None;
+            app.manage(ShowShortcut(shortcut));
+            let show_label = shortcut
+                .map(|key| format!("Show Isle ({key})"))
+                .unwrap_or_else(|| "Show Isle".to_string());
+            build_tray(app.handle(), &show_label)?;
 
             // The settings window is created hidden and reused: closing it just hides it.
             if let Some(settings) = app.get_webview_window("settings") {

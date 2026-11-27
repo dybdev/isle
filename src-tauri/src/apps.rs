@@ -184,13 +184,18 @@ pub fn taskbar_hidden() -> bool {
 
 /// Shows the Windows taskbar again and releases the dock's reserved strip. Called on exit.
 pub fn restore_taskbar() {
-    imp::set_reserve(0, 0);
-    imp::set_taskbar_hidden(false);
+    imp::restore();
 }
 
 /// If a previous run crashed while the taskbar was hidden, put it back the way it was.
 pub fn recover_taskbar() {
     imp::recover();
+}
+
+/// Current fullscreen state, including when the webview missed the initial event.
+#[tauri::command]
+pub fn fullscreen_active() -> bool {
+    imp::fullscreen_active()
 }
 
 pub fn spawn_poller(app: AppHandle) {
@@ -223,7 +228,7 @@ pub fn spawn_poller(app: AppHandle) {
 
                 // Explorer re-shows its taskbar now and then (Start menu, explorer restart).
                 if tick % 3 == 0 {
-                    imp::keep_taskbar_hidden();
+                    imp::sync_taskbar();
                 }
                 tick = tick.wrapping_add(1);
                 thread::sleep(Duration::from_millis(400));
@@ -298,6 +303,7 @@ mod imp {
         BITMAPINFOHEADER, BI_RGB, DIB_RGB_COLORS,
     };
     use windows::Win32::Storage::FileSystem::{GetFileVersionInfoSizeW, GetFileVersionInfoW, VerQueryValueW, WIN32_FIND_DATAW};
+    use windows::Win32::Storage::Packaging::Appx::GetApplicationUserModelId;
     use windows::Win32::System::Com::{
         CoCreateInstance, CoInitializeEx, CoTaskMemFree, IPersistFile, CLSCTX_INPROC_SERVER,
         COINIT_APARTMENTTHREADED, STGM_READ,
@@ -314,7 +320,7 @@ mod imp {
     use windows::Win32::UI::Shell::{
         IShellItem, IShellItemImageFactory, IShellLinkW, SHAppBarMessage, SHCreateItemFromParsingName,
         SHQueryUserNotificationState, ShellExecuteW, ShellLink, ABE_BOTTOM, ABM_GETSTATE, ABM_NEW,
-        ABM_QUERYPOS, ABM_REMOVE, ABM_SETPOS, ABM_SETSTATE, ABS_AUTOHIDE, APPBARDATA, QUNS_BUSY, QUNS_PRESENTATION_MODE, QUNS_RUNNING_D3D_FULL_SCREEN,
+        ABM_QUERYPOS, ABM_REMOVE, ABM_SETPOS, ABM_SETSTATE, ABS_AUTOHIDE, APPBARDATA, QUNS_PRESENTATION_MODE, QUNS_RUNNING_D3D_FULL_SCREEN,
         SIGDN_NORMALDISPLAY, SIIGBF_BIGGERSIZEOK, SIIGBF_ICONONLY,
     };
     use windows::Win32::UI::WindowsAndMessaging::{
@@ -380,6 +386,26 @@ mod imp {
             let _ = CloseHandle(handle);
             ok.ok()?;
             Some(String::from_utf16_lossy(&buf[..len as usize]))
+        }
+    }
+
+    /// Packaged desktop apps may leave the window property empty. The process still has the
+    /// stable shell ID, which survives updates that change its executable's installation path.
+    fn process_aumid(pid: u32) -> Option<String> {
+        use windows::Win32::Foundation::{ERROR_INSUFFICIENT_BUFFER, ERROR_SUCCESS};
+
+        unsafe {
+            let handle = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid).ok()?;
+            let mut len = 0;
+            let result = if GetApplicationUserModelId(handle, &mut len, None) == ERROR_INSUFFICIENT_BUFFER {
+                let mut buf = vec![0u16; len as usize];
+                let status = GetApplicationUserModelId(handle, &mut len, Some(PWSTR(buf.as_mut_ptr())));
+                (status == ERROR_SUCCESS).then(|| wide_to_string(&buf)).filter(|id| !id.is_empty())
+            } else {
+                None
+            };
+            let _ = CloseHandle(handle);
+            result
         }
     }
 
@@ -526,20 +552,26 @@ mod imp {
             }
             let mut pid = window_pid(hwnd);
             let mut exe = process_path(pid).unwrap_or_default();
-            let aumid = window_aumid(hwnd);
             if exe.to_ascii_lowercase().ends_with("\\applicationframehost.exe") {
                 if let Some(child) = frame_host_child_pid(hwnd) {
                     pid = child;
                     exe = process_path(pid).unwrap_or(exe);
                 }
             }
+            let exe_lower = exe.to_ascii_lowercase();
+            let packaged_path = exe_lower.contains("\\windowsapps\\") || exe_lower.ends_with("\\applicationframehost.exe");
+            let aumid = window_aumid(hwnd)
+                .or_else(|| (packaged_path || exe.is_empty()).then(|| process_aumid(pid)).flatten());
             if exe.is_empty() && aumid.is_none() {
                 continue;
             }
 
-            let exe_lower = exe.to_ascii_lowercase();
-            let packaged = exe_lower.contains("\\windowsapps\\") || exe_lower.ends_with("\\applicationframehost.exe");
-            let id = if packaged { aumid.clone().map(|a| a.to_ascii_lowercase()).unwrap_or(exe_lower.clone()) } else { exe_lower.clone() };
+            let packaged = packaged_path || aumid.as_ref().is_some_and(|id| id.contains('!'));
+            let id = if packaged || exe.is_empty() {
+                aumid.as_ref().map(|id| id.to_ascii_lowercase()).unwrap_or_else(|| exe_lower.clone())
+            } else {
+                exe_lower.clone()
+            };
 
             let window = DockWindow {
                 hwnd: hwnd.0 as isize as i64,
@@ -843,16 +875,109 @@ mod imp {
     }
 
     pub fn fullscreen_active() -> bool {
+        use windows::Win32::Graphics::Dwm::DWMWA_EXTENDED_FRAME_BOUNDS;
+        use windows::Win32::Graphics::Gdi::{GetMonitorInfoW, MonitorFromWindow, MONITORINFO, MONITOR_DEFAULTTONULL};
+        use windows::Win32::UI::WindowsAndMessaging::{
+            GetWindowRect, IsZoomed, GWL_STYLE, MONITORINFOF_PRIMARY, WS_CAPTION, WS_THICKFRAME,
+        };
+
         unsafe {
-            matches!(
-                SHQueryUserNotificationState(),
-                Ok(s) if s == QUNS_BUSY || s == QUNS_RUNNING_D3D_FULL_SCREEN || s == QUNS_PRESENTATION_MODE
-            )
+            let hwnd = GetForegroundWindow();
+            if hwnd.is_invalid()
+                || window_pid(hwnd) == std::process::id()
+                || !IsWindowVisible(hwnd).as_bool()
+                || IsIconic(hwnd).as_bool()
+                || matches!(class_name(hwnd).as_str(), "Progman" | "WorkerW" | "Shell_TrayWnd" | "Shell_SecondaryTrayWnd")
+            {
+                return false;
+            }
+
+            // Both overlays are placed on the primary display. A fullscreen secondary app is
+            // irrelevant to them.
+            let monitor = MonitorFromWindow(hwnd, MONITOR_DEFAULTTONULL);
+            let mut info = MONITORINFO {
+                cbSize: std::mem::size_of::<MONITORINFO>() as u32,
+                ..Default::default()
+            };
+            if monitor.is_invalid()
+                || !GetMonitorInfoW(monitor, &mut info).as_bool()
+                || info.dwFlags & MONITORINFOF_PRIMARY == 0
+            {
+                return false;
+            }
+
+            // Use the visible frame, without the invisible resize borders of maximized apps.
+            let mut frame = RECT::default();
+            if DwmGetWindowAttribute(
+                hwnd,
+                DWMWA_EXTENDED_FRAME_BOUNDS,
+                (&mut frame as *mut RECT).cast(),
+                std::mem::size_of::<RECT>() as u32,
+            ).is_err() && GetWindowRect(hwnd, &mut frame).is_err() {
+                return false;
+            }
+            let style = GetWindowLongPtrW(hwnd, GWL_STYLE) as u32;
+            let maximized = IsZoomed(hwnd).as_bool();
+            let framed = (style & WS_CAPTION.0) == WS_CAPTION.0
+                || (maximized && (style & WS_THICKFRAME.0) != 0);
+            let shell_fullscreen = !maximized
+                && matches!(
+                    SHQueryUserNotificationState(),
+                    Ok(QUNS_RUNNING_D3D_FULL_SCREEN | QUNS_PRESENTATION_MODE)
+                );
+            is_fullscreen_frame(frame, info.rcMonitor, framed && !shell_fullscreen)
         }
     }
 
-    /// `Some(previous appbar state)` while Isle has the taskbar hidden.
-    static HIDDEN: Mutex<Option<u32>> = Mutex::new(None);
+    fn is_fullscreen_frame(frame: RECT, monitor: RECT, framed: bool) -> bool {
+        // A framed app filling the work area can reach all four monitor edges while the taskbar is
+        // hidden. Keep the overlays visible over those windows.
+        const TOLERANCE: i32 = 2;
+        !framed
+            && frame.left <= monitor.left + TOLERANCE
+            && frame.top <= monitor.top + TOLERANCE
+            && frame.right >= monitor.right - TOLERANCE
+            && frame.bottom >= monitor.bottom - TOLERANCE
+    }
+
+    #[cfg(test)]
+    mod fullscreen_tests {
+        use super::{is_fullscreen_frame, RECT};
+
+        const MONITOR: RECT = RECT { left: 0, top: 0, right: 1920, bottom: 1080 };
+
+        #[test]
+        fn screen_sized_window_with_a_frame_remains_windowed() {
+            assert!(!is_fullscreen_frame(MONITOR, MONITOR, true));
+        }
+
+        #[test]
+        fn fullscreen_borderless_window_must_cover_the_monitor() {
+            let rounded = RECT { right: 1919, ..MONITOR };
+            let work_area = RECT { bottom: 1032, ..MONITOR };
+            assert!(is_fullscreen_frame(rounded, MONITOR, false));
+            assert!(!is_fullscreen_frame(work_area, MONITOR, false));
+        }
+    }
+
+    #[derive(Clone, Copy, PartialEq, Eq)]
+    struct Explorer {
+        tray: isize,
+        pid: u32,
+    }
+
+    #[derive(Default)]
+    struct TaskbarState {
+        replace: bool,
+        previous: Option<u32>,
+        explorer: Option<Explorer>,
+        /// The requested dock appbar window and its height, even if Explorer is unavailable.
+        reserve: Option<(isize, i32)>,
+        registered: Option<(Explorer, isize, i32)>,
+    }
+
+    static TASKBAR: std::sync::LazyLock<Mutex<TaskbarState>> =
+        std::sync::LazyLock::new(|| Mutex::new(TaskbarState::default()));
 
     fn taskbar_windows() -> Vec<HWND> {
         let mut out = Vec::new();
@@ -868,6 +993,9 @@ mod imp {
                     break;
                 }
                 after = Some(h);
+            }
+            if out.is_empty() {
+                return out;
             }
             let mut after: Option<HWND> = None;
             while let Ok(h) = FindWindowExW(None, after, w!("Shell_SecondaryTrayWnd"), PCWSTR::null()) {
@@ -885,11 +1013,28 @@ mod imp {
         APPBARDATA { cbSize: std::mem::size_of::<APPBARDATA>() as u32, hWnd: tray, ..Default::default() }
     }
 
+    fn taskbar_state(tray: HWND) -> u32 {
+        unsafe { SHAppBarMessage(ABM_GETSTATE, &mut appbar(tray)) as u32 }
+    }
+
     /// While the taskbar is hidden, its previous appbar state is also written here, so a crash
     /// can't leave it hidden: the next launch reads it back and restores the taskbar.
     fn state_file() -> Option<std::path::PathBuf> {
         let base = std::env::var("LOCALAPPDATA").ok()?;
         Some(Path::new(&base).join("Isle").join("taskbar-state"))
+    }
+
+    fn save_taskbar_state(previous: u32) -> bool {
+        let Some(file) = state_file() else { return false };
+        let Some(dir) = file.parent() else { return false };
+        let pending = file.with_extension("tmp");
+        let saved = std::fs::create_dir_all(dir)
+            .and_then(|_| std::fs::write(&pending, previous.to_string()))
+            .and_then(|_| std::fs::rename(&pending, &file));
+        if saved.is_err() {
+            let _ = std::fs::remove_file(pending);
+        }
+        saved.is_ok()
     }
 
     fn apply_taskbar(bars: &[HWND], tray: HWND, appbar_state: u32, visible: bool) {
@@ -903,91 +1048,133 @@ mod imp {
         }
     }
 
-    pub fn set_taskbar_hidden(hidden: bool) {
-        let mut state = HIDDEN.lock().unwrap();
-        let bars = taskbar_windows();
-        let Some(&tray) = bars.first() else { return };
-        if hidden && state.is_none() {
-            let prev = unsafe { SHAppBarMessage(ABM_GETSTATE, &mut appbar(tray)) as u32 };
-            if let Some(file) = state_file() {
-                if let Some(dir) = file.parent() {
-                    let _ = std::fs::create_dir_all(dir);
-                }
-                let _ = std::fs::write(&file, prev.to_string());
+    impl TaskbarState {
+        fn sync(&mut self) {
+            if !self.replace && self.previous.is_none() && self.registered.is_none() {
+                return;
             }
-            // Auto-hide frees the strip the taskbar reserves; then hide the bar itself.
-            apply_taskbar(&bars, tray, ABS_AUTOHIDE, false);
-            *state = Some(prev);
-        } else if !hidden {
-            if let Some(prev) = state.take() {
-                apply_taskbar(&bars, tray, prev, true);
-                if let Some(file) = state_file() {
-                    let _ = std::fs::remove_file(file);
+            let bars = taskbar_windows();
+            let Some(&tray) = bars.first() else {
+                // Explorer may still be starting. Keep the saved state for a later retry.
+                self.explorer = None;
+                self.registered = None;
+                return;
+            };
+            let explorer = Explorer { tray: tray.0 as isize, pid: window_pid(tray) };
+
+            if self.replace {
+                if self.previous.is_none() {
+                    let previous = taskbar_state(tray);
+                    if !save_taskbar_state(previous) {
+                        return;
+                    }
+                    self.previous = Some(previous);
+                }
+                if self.explorer != Some(explorer) {
+                    apply_taskbar(&bars, tray, ABS_AUTOHIDE, false);
+                    self.explorer = Some(explorer);
+                } else {
+                    for bar in bars {
+                        unsafe {
+                            if IsWindowVisible(bar).as_bool() {
+                                let _ = ShowWindow(bar, SW_HIDE);
+                            }
+                        }
+                    }
+                }
+                self.sync_reserve(explorer, self.reserve);
+            } else {
+                self.sync_reserve(explorer, None);
+                if let Some(previous) = self.previous {
+                    apply_taskbar(&bars, tray, previous, true);
+                    // ABM_SETSTATE can report success while Explorer is restarting. Verify the
+                    // auto-hide setting on the same Explorer instance before clearing the marker.
+                    let auto_hide_restored = (taskbar_state(tray) & ABS_AUTOHIDE) == (previous & ABS_AUTOHIDE);
+                    let same_explorer = taskbar_windows().first() == Some(&tray)
+                        && window_pid(tray) == explorer.pid;
+                    if auto_hide_restored && same_explorer {
+                        self.previous = None;
+                        if let Some(file) = state_file() {
+                            let _ = std::fs::remove_file(file);
+                        }
+                    }
+                }
+                self.explorer = None;
+            }
+        }
+
+        fn sync_reserve(&mut self, explorer: Explorer, reserve: Option<(isize, i32)>) {
+            let wanted = reserve.map(|(window, height)| (explorer, window, height));
+            if self.registered == wanted {
+                return;
+            }
+            let previous = self.registered.take();
+            let same_window = match (previous, wanted) {
+                (Some((old_explorer, old_window, _)), Some((_, window, _))) => {
+                    old_explorer == explorer && old_window == window
+                }
+                _ => false,
+            };
+            unsafe {
+                if let Some((old_explorer, window, _)) = previous {
+                    if old_explorer == explorer && !same_window {
+                        let mut abd = appbar(HWND(window as *mut c_void));
+                        SHAppBarMessage(ABM_REMOVE, &mut abd);
+                    }
+                }
+                if let Some((_, window, height)) = wanted {
+                    let mut abd = appbar(HWND(window as *mut c_void));
+                    if !same_window {
+                        abd.uCallbackMessage = WM_APP + 0x1A5;
+                        if SHAppBarMessage(ABM_NEW, &mut abd) == 0 {
+                            return;
+                        }
+                    }
+                    let (cx, cy) = (GetSystemMetrics(SM_CXSCREEN), GetSystemMetrics(SM_CYSCREEN));
+                    abd.uEdge = ABE_BOTTOM;
+                    abd.rc = RECT { left: 0, top: cy - height, right: cx, bottom: cy };
+                    SHAppBarMessage(ABM_QUERYPOS, &mut abd);
+                    abd.rc.top = abd.rc.bottom - height;
+                    SHAppBarMessage(ABM_SETPOS, &mut abd);
+                    self.registered = wanted;
                 }
             }
         }
+    }
+
+    pub fn set_taskbar_hidden(hidden: bool) {
+        let mut state = TASKBAR.lock().unwrap();
+        state.replace = hidden;
+        state.sync();
     }
 
     pub fn taskbar_hidden() -> bool {
-        HIDDEN.lock().unwrap().is_some()
+        TASKBAR.lock().unwrap().explorer.is_some()
     }
 
     pub fn recover() {
-        let Some(file) = state_file() else { return };
-        let Ok(text) = std::fs::read_to_string(&file) else { return };
-        let bars = taskbar_windows();
-        if let (Ok(prev), Some(&tray)) = (text.trim().parse::<u32>(), bars.first()) {
-            apply_taskbar(&bars, tray, prev, true);
-        }
-        let _ = std::fs::remove_file(file);
+        let mut state = TASKBAR.lock().unwrap();
+        state.previous = state_file()
+            .and_then(|file| std::fs::read_to_string(file).ok())
+            .and_then(|value| value.trim().parse().ok());
+        state.sync();
     }
 
-    /// The dock's own appbar registration: (window, reserved height in px).
-    static RESERVE: Mutex<Option<(isize, i32)>> = Mutex::new(None);
-    const APPBAR_CALLBACK: u32 = WM_APP + 0x1A5;
+    pub fn restore() {
+        let mut state = TASKBAR.lock().unwrap();
+        state.replace = false;
+        state.reserve = None;
+        state.sync();
+    }
 
     pub fn set_reserve(hwnd: isize, height: i32) {
-        let mut reg = RESERVE.lock().unwrap();
-        unsafe {
-            if height <= 0 {
-                if let Some((h, _)) = reg.take() {
-                    let mut abd = appbar(HWND(h as *mut c_void));
-                    SHAppBarMessage(ABM_REMOVE, &mut abd);
-                }
-                return;
-            }
-            if *reg == Some((hwnd, height)) {
-                return;
-            }
-            let win = HWND(hwnd as *mut c_void);
-            if reg.map(|(h, _)| h) != Some(hwnd) {
-                let mut abd = appbar(win);
-                abd.uCallbackMessage = APPBAR_CALLBACK;
-                SHAppBarMessage(ABM_NEW, &mut abd);
-            }
-            // Bottom strip of the primary monitor (whose origin is 0,0).
-            let (cx, cy) = (GetSystemMetrics(SM_CXSCREEN), GetSystemMetrics(SM_CYSCREEN));
-            let mut abd = appbar(win);
-            abd.uEdge = ABE_BOTTOM;
-            abd.rc = RECT { left: 0, top: cy - height, right: cx, bottom: cy };
-            SHAppBarMessage(ABM_QUERYPOS, &mut abd);
-            abd.rc.top = abd.rc.bottom - height;
-            SHAppBarMessage(ABM_SETPOS, &mut abd);
-            *reg = Some((hwnd, height));
-        }
+        let mut state = TASKBAR.lock().unwrap();
+        state.reserve = (height > 0).then_some((hwnd, height));
+        state.sync();
     }
 
-    pub fn keep_taskbar_hidden() {
-        if HIDDEN.lock().unwrap().is_none() {
-            return;
-        }
-        for b in taskbar_windows() {
-            unsafe {
-                if IsWindowVisible(b).as_bool() {
-                    let _ = ShowWindow(b, SW_HIDE);
-                }
-            }
-        }
+    pub fn sync_taskbar() {
+        TASKBAR.lock().unwrap().sync();
     }
 }
 
@@ -1007,9 +1194,10 @@ mod imp {
     pub fn start_menu() {}
     pub fn fullscreen_active() -> bool { false }
     pub fn set_taskbar_hidden(_: bool) {}
-    pub fn keep_taskbar_hidden() {}
+    pub fn sync_taskbar() {}
     pub fn taskbar_hidden() -> bool { false }
     pub fn recover() {}
+    pub fn restore() {}
     pub fn set_reserve(_: isize, _: i32) {}
     pub fn win_hotkey(_: u16) {}
 }

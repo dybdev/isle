@@ -171,7 +171,21 @@ export const textFieldProps = {
 /** True while a fullscreen game, video or presentation is in front (overlays step aside). */
 export function useFullscreen(): boolean {
   const [fullscreen, setFullscreen] = useState(false);
-  useEffect(() => native.onFullscreen(setFullscreen), []);
+  useEffect(() => {
+    let current = true;
+    let receivedEvent = false;
+    const off = native.onFullscreen((active) => {
+      receivedEvent = true;
+      setFullscreen(active);
+    });
+    void native.fullscreenSnapshot().then((active) => {
+      if (current && !receivedEvent) setFullscreen(active);
+    });
+    return () => {
+      current = false;
+      off();
+    };
+  }, []);
   return fullscreen;
 }
 
