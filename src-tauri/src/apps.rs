@@ -148,6 +148,20 @@ pub fn dock_start_menu() {
     imp::start_menu();
 }
 
+/// "Hide while gaming" from settings: on/off, plus extra exe names (lower-case, e.g. "osu!.exe").
+static GAME_RULES: Mutex<(bool, Vec<String>)> = Mutex::new((true, Vec::new()));
+
+#[tauri::command]
+pub fn set_game_rules(enabled: bool, apps: Vec<String>) {
+    let apps = apps
+        .into_iter()
+        .map(|a| a.trim().to_ascii_lowercase())
+        .filter(|a| !a.is_empty())
+        .map(|a| if a.ends_with(".exe") { a } else { format!("{a}.exe") })
+        .collect();
+    *GAME_RULES.lock().unwrap() = (enabled, apps);
+}
+
 /// Opens Windows Quick Settings (Wi-Fi, Bluetooth, volume, brightness).
 #[tauri::command]
 pub fn dock_quick_settings() {
@@ -215,9 +229,16 @@ pub fn spawn_poller(app: AppHandle) {
                     let _ = app.emit(events::DOCK_APPS, &apps);
                 }
 
-                let fs = imp::fullscreen_active();
+                let fs = {
+                    let (games, extra) = GAME_RULES.lock().unwrap().clone();
+                    imp::fullscreen_active(games, &extra)
+                };
                 if fs != fullscreen {
                     fullscreen = fs;
+                    if std::env::var_os("ISLE_LOG").is_some() {
+                        let (games, extra) = GAME_RULES.lock().unwrap().clone();
+                        eprintln!("[overlay] step aside = {fs} ({:?})", imp::step_aside_reason(games, &extra));
+                    }
                     let _ = app.emit(events::FULLSCREEN, fs);
                 }
 
@@ -321,7 +342,7 @@ mod imp {
         EnumChildWindows, EnumWindows, FindWindowExW, GetClassNameW, GetForegroundWindow,
         GetSystemMetrics, SM_CXSCREEN, SM_CYSCREEN, WM_APP,
         GetWindow, GetWindowLongPtrW, GetWindowTextLengthW, GetWindowTextW, GetWindowThreadProcessId,
-        IsIconic, IsWindowVisible, PostMessageW, SetForegroundWindow, ShowWindow, GWL_EXSTYLE,
+        IsIconic, IsWindowVisible, IsZoomed, PostMessageW, SetForegroundWindow, ShowWindow, GWL_EXSTYLE, GWL_STYLE, WS_CAPTION,
         GW_OWNER, SW_HIDE, SW_MINIMIZE, SW_RESTORE, SW_SHOW, SW_SHOWNORMAL, WM_CLOSE,
         WS_EX_APPWINDOW, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW,
     };
@@ -842,13 +863,89 @@ mod imp {
         }
     }
 
-    pub fn fullscreen_active() -> bool {
+    /// Folders games are installed in. Launchers that live beside them are excluded below.
+    const GAME_DIRS: [&str; 8] = [
+        "\\steamapps\\common\\",
+        "\\epic games\\",
+        "\\riot games\\",
+        "\\xboxgames\\",
+        "\\gog galaxy\\games\\",
+        "\\ubisoft game launcher\\games\\",
+        "\\ea games\\",
+        "\\battle.net\\games\\",
+    ];
+    const LAUNCHERS: [&str; 3] = ["\\epic games\\launcher\\", "\\riot client\\", "\\riotclientservices"];
+
+    /// Should the island and dock step aside? True for exclusive fullscreen and presentations
+    /// (Windows says so), borderless-fullscreen windows (Windows doesn't), and, with `games` on,
+    /// any game in front even when windowed, so edge-scrolling the camera never pops the dock up.
+    pub fn fullscreen_active(games: bool, extra: &[String]) -> bool {
+        step_aside_reason(games, extra).is_some()
+    }
+
+    /// Why the overlays should step aside right now, if they should (also used for the log).
+    pub fn step_aside_reason(games: bool, extra: &[String]) -> Option<String> {
         unsafe {
-            matches!(
+            if matches!(
                 SHQueryUserNotificationState(),
                 Ok(s) if s == QUNS_BUSY || s == QUNS_RUNNING_D3D_FULL_SCREEN || s == QUNS_PRESENTATION_MODE
-            )
+            ) {
+                return Some("Windows reports fullscreen or presentation".into());
+            }
+            let fg = GetForegroundWindow();
+            if fg.is_invalid() {
+                return None;
+            }
+            let pid = window_pid(fg);
+            if pid == std::process::id()
+                || matches!(class_name(fg).as_str(), "Progman" | "WorkerW" | "Shell_TrayWnd" | "Shell_SecondaryTrayWnd")
+            {
+                return None;
+            }
+            let exe = process_path(pid).map(|p| p.to_ascii_lowercase()).unwrap_or_default();
+            let name = exe.rsplit('\\').next().unwrap_or(&exe).to_string();
+            // The Windows shell draws full-screen, frameless surfaces of its own (desktop, Start,
+            // search, lock screen, Alt+Tab); none of them is a game.
+            if matches!(
+                name.as_str(),
+                "explorer.exe" | "shellexperiencehost.exe" | "startmenuexperiencehost.exe" | "searchhost.exe"
+                    | "lockapp.exe" | "textinputhost.exe" | "applicationframehost.exe"
+            ) {
+                return None;
+            }
+
+            if covers_monitor(fg) && !IsZoomed(fg).as_bool() {
+                let style = GetWindowLongPtrW(fg, GWL_STYLE) as u32;
+                if style & WS_CAPTION.0 != WS_CAPTION.0 {
+                    // Borderless fullscreen: games, video players, browser F11.
+                    return Some(format!("borderless fullscreen: {name}"));
+                }
+            }
+
+            if games && !exe.is_empty() {
+                let in_games = GAME_DIRS.iter().any(|d| exe.contains(d)) && !LAUNCHERS.iter().any(|l| exe.contains(l));
+                if in_games || extra.iter().any(|e| *e == name) {
+                    return Some(format!("game: {name}"));
+                }
+            }
+            None
         }
+    }
+
+    unsafe fn covers_monitor(hwnd: HWND) -> bool {
+        use windows::Win32::Graphics::Gdi::{GetMonitorInfoW, MonitorFromWindow, MONITORINFO, MONITOR_DEFAULTTONEAREST};
+        use windows::Win32::UI::WindowsAndMessaging::GetWindowRect;
+        let mut r = RECT::default();
+        if GetWindowRect(hwnd, &mut r).is_err() {
+            return false;
+        }
+        let mon = MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST);
+        let mut info = MONITORINFO { cbSize: std::mem::size_of::<MONITORINFO>() as u32, ..Default::default() };
+        if !GetMonitorInfoW(mon, &mut info).as_bool() {
+            return false;
+        }
+        let m = info.rcMonitor;
+        r.left <= m.left && r.top <= m.top && r.right >= m.right && r.bottom >= m.bottom
     }
 
     /// `Some(previous appbar state)` while Isle has the taskbar hidden.
@@ -1005,7 +1102,8 @@ mod imp {
     pub fn launch(_: &str) -> Result<(), String> { Err("unsupported".into()) }
     pub fn close(_: &[i64]) {}
     pub fn start_menu() {}
-    pub fn fullscreen_active() -> bool { false }
+    pub fn fullscreen_active(_: bool, _: &[String]) -> bool { false }
+    pub fn step_aside_reason(_: bool, _: &[String]) -> Option<String> { None }
     pub fn set_taskbar_hidden(_: bool) {}
     pub fn keep_taskbar_hidden() {}
     pub fn taskbar_hidden() -> bool { false }

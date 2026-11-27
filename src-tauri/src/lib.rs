@@ -112,6 +112,7 @@ pub fn run() {
             apps::dock_start_menu,
             apps::set_taskbar_hidden,
             apps::set_dock_reserve,
+            apps::set_game_rules,
             tray::tray_items,
             tray::tray_click,
             tray::set_tray_host,
