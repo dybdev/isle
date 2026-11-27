@@ -3,7 +3,7 @@ import {
   BellIcon, ChecklistMinimalisticIcon, MenuDotsSquareIcon, MusicNoteIcon, PaletteIcon, SettingsIcon, StarsIcon,
   Tuning2Icon, WidgetIcon,
 } from '@solar-icons/react/linear';
-import type { ComponentType } from 'react';
+import { useEffect, useId, useRef, useState, type ComponentType } from 'react';
 import { native, type MediaInfo, type SystemStatus } from '../../lib/native';
 import { useSettings, type PanelId } from '../../lib/settings';
 import { useNotices } from '../../lib/notices';
@@ -67,13 +67,44 @@ export function ExpandedView({ tab, onTab, media, artUrl, status, now, onPatch }
   );
 }
 
+const DIRECT_PANELS: PanelId[] = ['music', 'launcher', 'notifications', 'controls'];
+
+export function splitPanels(panels: PanelId[]) {
+  const frequent = panels.filter((id) => DIRECT_PANELS.includes(id));
+  const other = panels.filter((id) => !DIRECT_PANELS.includes(id));
+  const direct = [...frequent, ...other].slice(0, DIRECT_PANELS.length);
+  return { direct, more: panels.filter((id) => !direct.includes(id)) };
+}
+
 function TabBar({ tab, onTab }: { tab: PanelId; onTab: (id: PanelId) => void }) {
   const { panels } = useSettings();
+  const { direct, more } = splitPanels(panels);
   const unread = useNotices().some((n) => !n.read);
+  const [moreOpen, setMoreOpen] = useState(false);
+  const menuId = useId();
+  const menu = useRef<HTMLDivElement>(null);
+  const moreButton = useRef<HTMLButtonElement>(null);
+
+  useEffect(() => {
+    if (!moreOpen) return;
+    const closeOutside = (event: PointerEvent) => {
+      if (event.target instanceof Node && !menu.current?.contains(event.target)) setMoreOpen(false);
+    };
+    document.addEventListener('pointerdown', closeOutside);
+    return () => document.removeEventListener('pointerdown', closeOutside);
+  }, [moreOpen]);
+
+  const select = (id: PanelId) => {
+    if (moreOpen) moreButton.current?.focus();
+    setMoreOpen(false);
+    onTab(id);
+  };
+
   return (
-    <div className="relative flex h-[42px] shrink-0 items-center justify-center pt-1.5">
-      <div className="flex items-center gap-0.5">
-        {panels.map((id) => {
+    <div className="island-tab-bar relative z-10 grid h-[42px] shrink-0 grid-cols-[1fr_auto_1fr] items-center px-4 pt-1.5">
+      <span className="truncate pl-1 text-[12px] font-semibold text-white" aria-live="polite">{PANEL_META[tab]?.label}</span>
+      <div className="flex items-center gap-1" role="group" aria-label="Island panels">
+        {direct.map((id) => {
           const { label, Icon } = PANEL_META[id];
           const active = id === tab;
           return (
@@ -83,7 +114,10 @@ function TabBar({ tab, onTab }: { tab: PanelId; onTab: (id: PanelId) => void }) 
               aria-label={label}
               aria-pressed={active}
               title={label}
-              onClick={() => onTab(id)}
+              onClick={() => {
+                setMoreOpen(false);
+                onTab(id);
+              }}
               className={`relative grid h-[30px] w-[34px] place-items-center rounded-[10px] transition-colors ${
                 active ? 'text-white' : 'text-white/50 hover:bg-white/[0.08] hover:text-white/90'
               }`}
@@ -94,26 +128,57 @@ function TabBar({ tab, onTab }: { tab: PanelId; onTab: (id: PanelId) => void }) 
             </button>
           );
         })}
-        <span aria-hidden className="mx-1.5 h-4 w-px bg-white/15" />
+        {more.length > 0 && (
+          <div ref={menu} className="relative" onBlur={(event) => {
+            if (event.relatedTarget instanceof Node && !event.currentTarget.contains(event.relatedTarget)) setMoreOpen(false);
+          }} onKeyDown={(event) => {
+            if (event.key !== 'Escape' || !moreOpen) return;
+            event.stopPropagation();
+            setMoreOpen(false);
+            moreButton.current?.focus();
+          }}>
+            <button ref={moreButton} type="button" aria-expanded={moreOpen} aria-controls={moreOpen ? menuId : undefined}
+              className={`h-[30px] rounded-[10px] px-2.5 text-[12px] font-semibold transition-colors hover:bg-white/[0.12] hover:text-white ${moreOpen || more.includes(tab) ? 'bg-white/[0.08] text-white' : 'text-white/70'}`}
+              onClick={() => setMoreOpen((open) => !open)}>
+              More
+            </button>
+            {moreOpen && (
+              <div id={menuId} role="group" aria-label="More island panels" className="absolute top-full left-0 mt-1.5 grid min-w-[148px] gap-0.5 rounded-xl border border-white/15 bg-[#202025] p-1.5 shadow-[0_8px_22px_rgba(0,0,0,0.4)]">
+                {more.map((id) => {
+                  const { label, Icon } = PANEL_META[id];
+                  return (
+                    <button key={id} type="button" aria-pressed={tab === id} onClick={() => select(id)}
+                      className={`flex h-8 items-center gap-2 whitespace-nowrap rounded-lg px-2 text-left text-[12px] font-semibold transition-colors hover:bg-white/12 hover:text-white ${tab === id ? 'bg-white/10 text-white' : 'text-white/75'}`}>
+                      <Icon size={15} />
+                      {label}
+                    </button>
+                  );
+                })}
+              </div>
+            )}
+          </div>
+        )}
+      </div>
+      <div className="flex items-center justify-end gap-1">
         <button
           type="button"
           aria-label="Settings"
           title="Settings"
           onClick={() => void native.openSettings()}
-          className="grid h-[30px] w-[34px] place-items-center rounded-[10px] text-white/50 transition-colors hover:bg-white/[0.08] hover:text-white/90"
+          className="grid h-[30px] w-[34px] place-items-center rounded-[10px] text-white/70 transition-colors hover:bg-white/[0.08] hover:text-white"
         >
           <SettingsIcon size={18} />
         </button>
+        <button
+          type="button"
+          aria-label="Appearance"
+          title="Appearance"
+          onClick={() => void native.openSettings('appearance')}
+          className="grid h-[30px] w-[34px] place-items-center rounded-[10px] bg-white/[0.1] text-white/90 transition-colors hover:bg-white/[0.18] hover:text-white"
+        >
+          <PaletteIcon size={18} />
+        </button>
       </div>
-      <button
-        type="button"
-        aria-label="Appearance"
-        title="Appearance"
-        onClick={() => void native.openSettings('appearance')}
-        className="absolute top-2 right-4 grid size-[34px] place-items-center rounded-[11px] bg-white/[0.1] text-white/80 transition-colors hover:bg-white/[0.18] hover:text-white"
-      >
-        <PaletteIcon size={18} />
-      </button>
     </div>
   );
 }

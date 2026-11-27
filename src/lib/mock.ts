@@ -279,6 +279,12 @@ export const mock = {
       case 'quit_app':
         console.info('[mock] quit_app');
         break;
+      case 'show_overlays':
+        emit('overlay://reveal', args?.target);
+        break;
+      case 'restore_windows_taskbar':
+        emit('dock://restore-taskbar', null);
+        break;
       case 'toggle_mute':
         system = { ...system, muted: !system.muted };
         emit('system://status', system);

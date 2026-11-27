@@ -1,6 +1,9 @@
 import { useEffect, useState } from 'react';
-import { native, type DockApp, type DockPin } from '../lib/native';
+import { native, type DockApp, type DockPin, type LauncherApp } from '../lib/native';
 import { updateDockSettings, useDockSettings } from '../lib/dockSettings';
+import { hasLegacyPackagePin, migratePackagePins } from './pinIdentity';
+
+const NO_PINS: DockPin[] = [];
 
 /** Running apps, live from the backend poller. */
 export function useDockApps(): DockApp[] {
@@ -20,26 +23,36 @@ export function useDockApps(): DockApp[] {
 }
 
 /** Pinned apps. On first run they are copied from the user's Windows taskbar pins. */
-export function usePins(): DockPin[] {
+export function usePins(apps: DockApp[]): DockPin[] {
   const { pins } = useDockSettings();
+  const [launchers, setLaunchers] = useState<LauncherApp[] | null>(null);
+  const needsMigration = pins !== null && hasLegacyPackagePin(pins);
   useEffect(() => {
-    if (pins === null) void native.dockPins().then((p) => updateDockSettings({ pins: p }));
+    if (pins !== null) return;
+    let current = true;
+    void native.dockPins().then((p) => {
+      if (current) updateDockSettings({ pins: p });
+    });
+    return () => { current = false; };
   }, [pins]);
-  return pins ?? [];
+  useEffect(() => {
+    if (!needsMigration || launchers !== null) return;
+    let current = true;
+    void native.launcherApps().then((items) => {
+      if (current) setLaunchers(items);
+    });
+    return () => { current = false; };
+  }, [needsMigration, launchers]);
+  useEffect(() => {
+    if (!pins || !launchers) return;
+    const migrated = migratePackagePins(pins, launchers, apps);
+    if (migrated !== pins) updateDockSettings({ pins: migrated });
+  }, [pins, launchers, apps]);
+  return pins ?? NO_PINS;
 }
 
 export function resetPinsFromTaskbar() {
   void native.dockPins().then((p) => updateDockSettings({ pins: p }));
-}
-
-export function matchesPin(pin: DockPin, app: DockApp): boolean {
-  if (pin.id === app.id) return true;
-  if (pin.exe && pin.exe === app.exe) return true;
-  return !!pin.aumid && !!app.aumid && pin.aumid.toLowerCase() === app.aumid.toLowerCase();
-}
-
-export function pinFromApp(app: DockApp): DockPin {
-  return { id: app.id, name: app.name, exe: app.exe, aumid: app.aumid, icon: app.icon, launch: app.launch };
 }
 
 const iconCache = new Map<string, string | null>();

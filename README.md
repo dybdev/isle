@@ -9,11 +9,11 @@ A Dynamic Island, dock and taskbar for Windows 11, built with Tauri 2, Rust, Rea
 - Tabs: Widgets (clock, world clock, to-do, weather, battery), Launcher (every installed app, with search), Notifications, Controls (volume, microphone, dark mode, screenshot, lock, Bluetooth), Agents and Reminders.
 - Windows notifications pop up as banners and stack by app in the Notifications tab.
 - Claude Code: live status and to-do progress while it works, a banner when it finishes or needs you, and token usage for the current 5-hour window and the week.
-- Auto-hides to a thin tab; touch the top edge of the screen to bring it back.
+- Optional auto-hide. Touch the top center edge to bring it back.
 
 **Dock** (bottom of the screen)
 - macOS-style dock with magnification, running indicators, your Windows taskbar pins, Start and Recycle Bin.
-- Can replace the Windows taskbar (restored when Isle quits, or on the next launch after a crash).
+- Can replace the Windows taskbar when enabled. The Dock groups system controls next to the clock and puts extra apps under More when space is limited.
 - Tray icons of background apps behind a chevron, plus network, volume, battery and calendar panels.
 
 **Look**
@@ -23,10 +23,11 @@ A Dynamic Island, dock and taskbar for Windows 11, built with Tauri 2, Rust, Rea
 
 ## Things to know
 
+- **Show Isle** with `Ctrl+Alt+I` or the Isle tray menu. Open **Settings → Visibility** to reveal either overlay, choose when it stays visible, or check whether it appears in recordings.
 - **Liquid glass** captures the screen behind the island and dock, so while it's on they are excluded from screenshots, recordings and screen sharing (still visible on your monitor).
 - **Windows notifications** are read from Windows' local notification database (read-only; nothing leaves the PC), because Windows only offers its notification API to packaged Store apps.
 - **Claude Code** is connected from Settings → AI agents, which adds hooks to `~/.claude/settings.json` (with a backup). The hooks post to `127.0.0.1` behind a random token.
-- **Replacing the taskbar** hides the Windows taskbar and sets it to auto-hide while Isle runs; the original state is saved and restored.
+- **Replacing the taskbar** preserves the previous Windows taskbar state. Use **Restore taskbar** in **Settings → Dock & taskbar** or **Restore Windows taskbar** in the Isle tray menu to give it back immediately. Isle also restores it on exit or recovers it on the next launch after a crash.
 
 ## Develop
 

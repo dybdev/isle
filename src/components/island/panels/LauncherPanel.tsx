@@ -24,7 +24,11 @@ export function LauncherPanel() {
     const q = query.trim().toLowerCase();
     if (!q) return apps;
     const starts = apps.filter((a) => a.name.toLowerCase().startsWith(q));
-    const contains = apps.filter((a) => !a.name.toLowerCase().startsWith(q) && a.name.toLowerCase().includes(q));
+    const contains = apps.filter((a) => {
+      const name = a.name.toLowerCase();
+      const packageId = a.target.toLowerCase().match(/^shell:appsfolder\\([^!]+)!/)?.[1] ?? '';
+      return !name.startsWith(q) && (name.includes(q) || packageId.includes(q));
+    });
     return [...starts, ...contains];
   }, [apps, query]);
 
